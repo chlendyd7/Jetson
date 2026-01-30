@@ -10,6 +10,10 @@ class Settings(BaseSettings):
     GOOGLE_CLOUD_PROJECT: str = ""
     GOOGLE_APPLICATION_CREDENTIALS: str = ""
     
+    # AI Settings
+    AI_MODEL_PATH: str = "ai/deection/one_class_nano.pt"
+    AI_CONFIDENCE_THRESHOLD: float = 0.3
+    
     # WebRTC 시그널링 서버 URL
     SIGNALING_WS_URL: str = "ws://localhost:8080/ws/webrtc"
     

@@ -1,4 +1,3 @@
-
 import logging
 import platform
 
@@ -6,13 +5,18 @@ logger = logging.getLogger(__name__)
 
 class HardwareService:
     def __init__(self):
-        self.is_jetson = platform.machine() == "aarch64" # 간단한 Jetson 감지 로직 (실제환경에 맞게 수정 가능)
+        self.is_jetson = platform.machine() == "aarch64" 
         if self.is_jetson:
-            logger.info("Jetson Nano 환경 감지됨. GPIO를 초기화합니다.")
-            # import Jetson.GPIO as GPIO
-            # GPIO.setmode(GPIO.BOARD)
-            pass
+            logger.info("✅ Jetson Nano environment detected.")
         else:
-            logger.info("Non-Jetson 환경 감지됨. 하드웨어 시뮬레이션 모드로 동작합니다.")
+            logger.info("ℹ️ Non-Jetson environment. Hardware simulation mode active.")
+
+    def move_robot(self, direction: str, speed: float = 0.5):
+        """로봇 이동 및 카메라 회전 제어 (시뮬레이션)"""
+        logger.info(f"[HARDWARE] Moving {direction} at speed {speed}")
+
+    def get_battery_level(self):
+        """배터리 잔량 시뮬레이션"""
+        return 100
 
 hardware_service = HardwareService()
