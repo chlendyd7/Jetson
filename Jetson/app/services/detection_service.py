@@ -4,12 +4,15 @@ import json
 from datetime import datetime
 import os
 import time
+import subprocess
+import shutil
 import cv2
 import torch
 from ultralytics import YOLO
 from app.services.mqtt_service import mqtt_service
 from app.services.storage_service import storage_service
 from app.core.config import settings
+from pathlib import Path
 
 logging.basicConfig(
     level=logging.INFO, # INFO 레벨 이상의 모든 로그를 표시 (DEBUG < INFO < WARNING < ERROR)
@@ -26,30 +29,39 @@ class DetectionService:
             model_path = os.path.join(os.getcwd(), settings.AI_MODEL_PATH)
             self.model = YOLO(model_path).to(self.device)
             self.class_names = self.model.names
-            logger.info(f"✅ YOLO model loaded on {self.device}")
+            logger.info(f"✅ YOLO model loaded: {settings.AI_MODEL_PATH}")
         except Exception as e:
             logger.error(f"❌ Failed to load YOLO model: {e}")
             self.model = None
 
         self.is_monitoring = False
         self.is_recording = False
-        self.record_start_time = None
         self.current_video_path = None
+
+        current_file = Path(__file__).resolve()
+        self.project_root = current_file.parent.parent.parent
+        self.base_dir = self.project_root / "data"
+        self.screenshot_dir = self.base_dir / "screenshots"
+        self.video_dir = self.base_dir / "videos"
+
+        # 3. 폴더 생성 및 권한 확인 (방어 코드 추가)
+        try:
+            self.screenshot_dir.mkdir(parents=True, exist_ok=True)
+            self.video_dir.mkdir(parents=True, exist_ok=True)
+            
+            # 쓰기 권한 확인
+            if not os.access(self.base_dir, os.W_OK):
+                logger.error(f"❌ Media directory is not writable: {self.base_dir}")
+        except Exception as e:
+            logger.error(f"❌ Failed to create media directories: {e}")
+
+        logger.info(f"📁 Media paths initialized: {self.video_dir}")
 
         # OpenCV 관련
         self.cap = None
         self.writer = None
         self.frame_width = 640
         self.frame_height = 480
-        
-        # 저장 경로 설정
-        self.base_dir = "data"
-        self.screenshot_dir = os.path.join(self.base_dir, "screenshots")
-        self.video_dir = os.path.join(self.base_dir, "videos")
-        
-        for d in [self.screenshot_dir, self.video_dir]:
-            if not os.path.exists(d):
-                os.makedirs(d)
 
     def start_monitoring(self):
         """카메라 스트림 모니터링을 시작합니다."""
@@ -94,8 +106,8 @@ class DetectionService:
             logger.info(f"🎯 [DETECTION] {len(detections)} objects detected! Threshold: {settings.AI_CONFIDENCE_THRESHOLD}")
 
             # 스크린샷 저장
-            screenshot_path = os.path.join(self.screenshot_dir, f"detect_{timestamp}.jpg")
-            cv2.imwrite(screenshot_path, annotated_frame)
+            screenshot_path = self.screenshot_dir / f"detect_{timestamp}.jpg"
+            cv2.imwrite(str(screenshot_path), annotated_frame)
             logger.info(f"📸 [SCREENSHOT] Saved: {screenshot_path}")
             
             # 녹화 시작 (첫 번째 프레임 포함하여 전달)
@@ -207,9 +219,33 @@ class DetectionService:
             video_url = self._stop_recording()
         return video_url
 
+    def convert_for_web(self, input_file, output_file):
+        """Web 재생을 위해 영상을 H.264 코덱으로 변환합니다."""
+        command = [
+            'ffmpeg', '-y',
+            '-i', input_file,
+            '-c:v', 'libx264',
+            '-crf', '23',            # 화질 설정 (18-28 사이, 낮을수록 고화질)
+            '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac',
+            '-movflags', '+faststart',
+            output_file
+        ]
+    
+        try:
+            logger.info(f"🔄 웹 재생용으로 변환 시작: {input_file} -> {output_file}")
+            subprocess.run(command, check=True, capture_output=True)
+            logger.info(f"✅ 변환 완료: {output_file}")
+            return True
+        except subprocess.CalledProcessError as e:
+            stderr = e.stderr.decode() if e.stderr else str(e)
+            logger.error(f"❌ 변환 중 오류 발생: {stderr}")
+            return False
+        except Exception as e:
+            logger.error(f"❌ 변환 중 예외 발생: {e}")
+            return False
 
     def _stop_recording(self):
-        import ffmpeg
         """녹화 중지 -> H.264 변환 -> 클라우드 업로드"""
         if self.writer:
             self.writer.release()
@@ -217,39 +253,31 @@ class DetectionService:
         
         time.sleep(1.0) # 파일 쓰기 완료 대기
         
-        raw_path = self.current_video_path # mp4v로 저장된 원본 경로
-        web_path = raw_path.replace(".mp4", "_web.mp4") # 변환될 파일 경로
+        if not self.current_video_path:
+            logger.warning("⚠️ 중지할 녹화 경로가 없습니다.")
+            return None
+            
+        raw_path = os.path.abspath(self.current_video_path)
+        web_path = raw_path.replace(".mp4", "_web.mp4")
         video_url = None
 
-        if raw_path and os.path.exists(raw_path):
-            try:
-                logger.info(f"🔄 웹 재생용으로 변환 시작 (H.264): {raw_path}")
-                
-                # FFmpeg를 이용한 H.264 변환 (소프트웨어 인코딩)
-                # 젯슨 나노의 CPU를 사용하여 크롬 표준 코덱으로 변환합니다.
-                (
-                    ffmpeg
-                    .input(raw_path)
-                    .output(web_path, vcodec='libx264', crf=28, preset='ultrafast')
-                    .overwrite_output()
-                    .run(capture_stdout=True, capture_stderr=True)
-                )
-
-                # 변환된 파일이 정상적이라면 변환된 파일을 업로드
+        if os.path.exists(raw_path) and os.path.getsize(raw_path) > 0:
+            if self.convert_for_web(raw_path, web_path):
                 if os.path.exists(web_path) and os.path.getsize(web_path) > 0:
-                    logger.info(f"✅ 변환 완료. 업로드 시도: {web_path}")
                     video_url = storage_service.upload_file(web_path)
-                    
-                    # 업로드 후 임시 파일들 삭제 (로컬 용량 관리)
                     os.remove(raw_path)
                     os.remove(web_path)
                 else:
-                    logger.error("❌ 변환된 파일이 생성되지 않았습니다.")
-            
-            except ffmpeg.Error as e:
-                logger.error(f"❌ FFmpeg 변환 에러: {e.stderr.decode()}")
-                # 변환 실패 시 아쉬운 대로 원본이라도 업로드 시도
+                    logger.error("❌ 변환된 파일이 없거나 비어 있습니다. 원본 업로드.")
+                    video_url = storage_service.upload_file(raw_path)
+            else:
+                logger.error("❌ 변환 실패. 원본 업로드 시도.")
                 video_url = storage_service.upload_file(raw_path)
+        elif os.path.exists(raw_path):
+            logger.warning(f"⚠️ 원본 파일이 비어 있습니다 (0 bytes): {raw_path}")
+            os.remove(raw_path)
+        else:
+            logger.error(f"❌ 원본 비디오 파일을 찾을 수 없습니다: {raw_path}")
 
         self.current_video_path = None
         return video_url
