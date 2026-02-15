@@ -26,6 +26,7 @@ pipeline {
 
                 mattermostSend (
                     color: color,
+                    channel: 'jenkins-test',
                     message: """
                         ### 🚀 빌드 알림: ${buildStatus}
                         - **프로젝트:** ${env.JOB_NAME} (Build #${env.BUILD_NUMBER})
